@@ -137,13 +137,9 @@
 			warnNoHours: '{date} {shift}: {amount} could not be split because nobody has hours for that shift.',
 
 			scheduleTitle: 'Weekly schedule',
-			scheduleHelp: 'Who usually works each day, like the paper schedule. Daily entry lists them first; someone covering a shift is under “Other servers” that day. Anyone can change it. Changes save right away.',
+			scheduleHelp: 'Who works each day’s day and night shift. Daily entry lists them first; someone covering a shift is under “Other servers” that day. Anyone can change it. Changes save right away.',
 			scheduleAdd: '+ Add server',
-			scheduleNobody: 'Nobody yet',
-			scheduleTimeOf: '{name}’s time',
-			scheduleTimeHint: '11:30',
 			scheduleRemove: 'Take {name} off',
-			scheduleAllAdded: 'Everyone is on this shift.',
 
 			staffTitle: 'Servers',
 			staffHelp: 'Anyone can add servers. Only the admin can change names, deactivate or delete servers. The list is always in alphabetical order.',
@@ -220,7 +216,7 @@
 			err_invalid_range: 'Invalid date range.',
 			err_invalid_team: 'Pick a team.',
 			err_team_has_hours: 'This person already has hours on record, so they can’t move between the servers and the kitchen. Deactivate them and add them again with the other team.',
-			err_invalid_schedule: 'Check the schedule (a time note can be up to 12 characters).',
+			err_invalid_schedule: 'Check the schedule.',
 		},
 		ko: {
 			appTitle: 'Kai Calculator',
@@ -353,13 +349,9 @@
 			warnNoHours: '{date} {shift}: 근무 시간이 없어 {amount}을(를) 나누지 못했습니다.',
 
 			scheduleTitle: '주간 근무표',
-			scheduleHelp: '요일마다 보통 누가 일하는지 적어 두세요 (종이 근무표처럼). 오늘 입력에서 이 사람들이 먼저 보이고, 커버한 사람은 그날 “다른 서버”를 눌러 찾으면 됩니다. 누구나 바꿀 수 있고, 바꾸면 바로 저장됩니다.',
+			scheduleHelp: '요일마다 낮·저녁에 누가 일하는지 적어 두세요. 오늘 입력에서 이 사람들이 먼저 보이고, 커버한 사람은 그날 “다른 서버”를 눌러 찾으면 됩니다. 누구나 바꿀 수 있고, 바꾸면 바로 저장됩니다.',
 			scheduleAdd: '+ 서버 추가',
-			scheduleNobody: '아직 없음',
-			scheduleTimeOf: '{name} 시간',
-			scheduleTimeHint: '11:30',
 			scheduleRemove: '{name} 빼기',
-			scheduleAllAdded: '모든 서버가 이 시프트에 있습니다.',
 
 			staffTitle: '서버',
 			staffHelp: '누구나 서버를 추가할 수 있습니다. 이름 변경, 비활성화, 삭제는 관리자만 할 수 있습니다. 목록은 항상 이름 순서(알파벳순)입니다.',
@@ -436,7 +428,7 @@
 			err_invalid_range: '기간이 올바르지 않습니다.',
 			err_invalid_team: '팀을 고르세요.',
 			err_team_has_hours: '이미 근무 기록이 있어서 서버와 주방 사이로 옮길 수 없습니다. 비활성화한 뒤 다른 팀으로 새로 추가하세요.',
-			err_invalid_schedule: '근무표를 확인하세요 (시간 메모는 12자까지).',
+			err_invalid_schedule: '근무표를 확인하세요.',
 		},
 	};
 

@@ -103,16 +103,16 @@ create table if not exists private.kitchen_hours (
 create index if not exists kitchen_hours_server_id on private.kitchen_hours (server_id);
 
 -- The servers' weekly schedule (the paper schedule posted for the month):
--- who usually works each weekday and shift, with an optional time note
--- ("11:30", "12-3", "6-C"). Daily entry lists these servers first. It never
--- changes tips or hours; servers who cover a shift are added on the day.
+-- who usually works each weekday's day and night shift. Daily entry lists
+-- these servers first. It never changes tips or hours; servers who cover a
+-- shift are added on the day.
 create table if not exists private.schedule (
 	weekday   smallint not null check (weekday between 1 and 7), -- 1 = Monday … 7 = Sunday
 	shift     text not null check (shift in ('day', 'night')),
 	server_id uuid not null references private.servers (id) on delete cascade,
-	time_note text not null default '' check (char_length(time_note) <= 12),
 	primary key (weekday, shift, server_id)
 );
+alter table private.schedule drop column if exists time_note; -- an early version kept start times
 create index if not exists schedule_server_id on private.schedule (server_id);
 
 create table if not exists private.sessions (
@@ -603,7 +603,7 @@ begin
 		), '[]'::json),
 		-- The servers' weekly schedule: servers and the admin.
 		'schedule', coalesce((
-			select json_agg(json_build_object('weekday', w.weekday, 'shift', w.shift, 'server_id', w.server_id, 'time', w.time_note)
+			select json_agg(json_build_object('weekday', w.weekday, 'shift', w.shift, 'server_id', w.server_id)
 				order by w.weekday, w.shift, w.server_id)
 			from private.schedule w join private.servers s on s.id = w.server_id
 			where v_role in ('staff', 'admin') and s.team = 'server'
@@ -1006,10 +1006,10 @@ $$;
 
 -- One weekday and shift of the servers' weekly schedule: servers or the admin.
 -- Replaces everyone in that slot.
---   p_weekday: 1 = Monday … 7 = Sunday;  p_shift: 'day' | 'night'
---   p_entries: [{"server_id": "...", "time": "11:30"}, ...]   ([] = nobody;
---              "time" is an optional note, up to 12 characters)
-create or replace function public.save_schedule(p_token text, p_weekday int, p_shift text, p_entries jsonb)
+--   p_weekday:    1 = Monday … 7 = Sunday;  p_shift: 'day' | 'night'
+--   p_server_ids: ["<server id>", ...]   ([] = nobody)
+drop function if exists public.save_schedule(text, int, text, jsonb); -- an early version (with start times)
+create or replace function public.save_schedule(p_token text, p_weekday int, p_shift text, p_server_ids jsonb)
 returns json
 language plpgsql
 security definer
@@ -1017,45 +1017,43 @@ set search_path = ''
 as $$
 declare
 	v_role text := private.session_role(p_token);
-	v_e jsonb;
+	v_id jsonb;
 	v_before jsonb;
 begin
 	if v_role not in ('admin', 'staff') then
 		perform private.fail('admin_only');
 	end if;
 	if p_weekday is null or p_weekday not between 1 and 7 or p_shift is null or p_shift not in ('day', 'night')
-		or p_entries is null or jsonb_typeof(p_entries) <> 'array' or jsonb_array_length(p_entries) > 100 then
+		or p_server_ids is null or jsonb_typeof(p_server_ids) <> 'array' or jsonb_array_length(p_server_ids) > 100 then
 		perform private.fail('invalid_schedule');
 	end if;
-	for v_e in select value from jsonb_array_elements(p_entries) loop
-		if jsonb_typeof(v_e) <> 'object'
-			or coalesce(v_e ->> 'server_id', '') !~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
-			or jsonb_typeof(coalesce(v_e -> 'time', '""')) <> 'string'
-			or char_length(private.clean_name(v_e ->> 'time')) > 12 then
+	for v_id in select value from jsonb_array_elements(p_server_ids) loop
+		if jsonb_typeof(v_id) <> 'string'
+			or (v_id #>> '{}') !~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$' then
 			perform private.fail('invalid_schedule');
 		end if;
-		if not exists (select 1 from private.servers s where s.id = (v_e ->> 'server_id')::uuid and s.team = 'server') then
+		if not exists (select 1 from private.servers s where s.id = (v_id #>> '{}')::uuid and s.team = 'server') then
 			perform private.fail('unknown_server');
 		end if;
 	end loop;
-	if (select count(*) <> count(distinct lower(e ->> 'server_id')) from jsonb_array_elements(p_entries) e) then
+	if (select count(*) <> count(distinct lower(e #>> '{}')) from jsonb_array_elements(p_server_ids) e) then
 		perform private.fail('invalid_schedule');
 	end if;
 
 	-- One save at a time per slot (two phones saving at once).
 	perform pg_advisory_xact_lock(hashtext('schedule'), p_weekday * 2 + (p_shift = 'night')::int);
 
-	select jsonb_agg(jsonb_build_object('server_id', w.server_id, 'time', w.time_note) order by w.server_id)
+	select jsonb_agg(w.server_id order by w.server_id)
 	into v_before
 	from private.schedule w where w.weekday = p_weekday and w.shift = p_shift;
 
 	delete from private.schedule w where w.weekday = p_weekday and w.shift = p_shift;
-	insert into private.schedule (weekday, shift, server_id, time_note)
-	select p_weekday, p_shift, (e ->> 'server_id')::uuid, private.clean_name(e ->> 'time')
-	from jsonb_array_elements(p_entries) e;
+	insert into private.schedule (weekday, shift, server_id)
+	select p_weekday, p_shift, (e #>> '{}')::uuid
+	from jsonb_array_elements(p_server_ids) e;
 
 	perform private.log(v_role, 'save_schedule', jsonb_build_object(
-		'weekday', p_weekday, 'shift', p_shift, 'before', coalesce(v_before, '[]'::jsonb), 'after', p_entries));
+		'weekday', p_weekday, 'shift', p_shift, 'before', coalesce(v_before, '[]'::jsonb), 'after', p_server_ids));
 	return json_build_object('ok', true);
 end;
 $$;

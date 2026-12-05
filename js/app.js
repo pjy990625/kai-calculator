@@ -918,14 +918,10 @@
 		});
 	}
 
-	/** One person's row in an hours table: name (and their schedule's time note), hours field, tips. */
-	function hoursRow(person, input, share, note) {
+	/** One person's row in an hours table: name, hours field, tips. */
+	function hoursRow(person, input, share) {
 		return el('tr', null, [
-			el('td', { class: 'name' }, [
-				person.name,
-				note ? el('span', { class: 'time-note', text: note }) : null,
-				person.active ? null : el('span', { class: 'tag', text: t('inactiveTag') }),
-			]),
+			el('td', { class: 'name' }, [person.name, person.active ? null : el('span', { class: 'tag', text: t('inactiveTag') })]),
 			el('td', { class: 'hours-cell' }, input),
 			share,
 		]);
@@ -1118,10 +1114,10 @@
 				return noStaffNotice('noServersYet', 'goToServers');
 			}
 			const weekday = C.isoWeekday(date);
-			const planned = {}; // server id → time note
+			const planned = {}; // server id → true
 			S.schedule.forEach(function (w) {
 				if (w.weekday === weekday && w.shift === shift) {
-					planned[w.server_id] = w.time || '';
+					planned[w.server_id] = true;
 				}
 			});
 			const usePlan = servers.some(function (s) { return s.id in planned; });
@@ -1130,7 +1126,7 @@
 			servers.forEach(function (s) {
 				inputs[shift][s.id] = hoursInput(s.name + ' ' + t(shift), savedHours(s.id, shift), readOnly, onInput(shift));
 				shareCells[shift][s.id] = el('td', { class: 'num share' }, '—');
-				const row = hoursRow(s, inputs[shift][s.id], shareCells[shift][s.id], planned[s.id]);
+				const row = hoursRow(s, inputs[shift][s.id], shareCells[shift][s.id]);
 				const show = !usePlan || s.id in planned || '' !== savedHours(s.id, shift);
 				(show ? first : others).push(row);
 			});
@@ -2358,26 +2354,26 @@
 	}
 
 	/**
-	 * One weekday and shift: who is on it (with a time note) and a menu to add
-	 * someone. Every change saves the whole slot right away (save_schedule) and
-	 * redraws only this slot.
+	 * One weekday and shift: who is on it, how many, and a menu to add someone.
+	 * Every change saves the whole slot right away (save_schedule) and redraws
+	 * only this slot.
 	 */
 	function scheduleSlot(weekday, shift) {
 		const node = el('div', { class: 'sched-slot ' + shift });
-		const byId = {};
-		serverStaff().forEach(function (s) { byId[s.id] = s; });
 
+		/** Ids on this slot, alphabetical (like every list of servers). */
 		function current() {
-			return S.schedule.filter(function (w) {
-				return w.weekday === weekday && w.shift === shift && byId[w.server_id];
-			});
+			return serverStaff().filter(function (s) {
+				return S.schedule.some(function (w) {
+					return w.weekday === weekday && w.shift === shift && w.server_id === s.id;
+				});
+			}).map(function (s) { return s.id; });
 		}
 
-		async function save(list) {
-			node.querySelectorAll('input, select, button').forEach(function (x) { x.disabled = true; });
-			const entries = list.map(function (w) { return { server_id: w.server_id, time: C.cleanName(w.time).slice(0, 12) }; });
+		async function save(ids) {
+			node.querySelectorAll('select, button').forEach(function (x) { x.disabled = true; });
 			try {
-				await API.rpc('save_schedule', { p_token: S.token, p_weekday: weekday, p_shift: shift, p_entries: entries });
+				await API.rpc('save_schedule', { p_token: S.token, p_weekday: weekday, p_shift: shift, p_server_ids: ids });
 			} catch (e) {
 				handleError(e);
 				draw();
@@ -2385,65 +2381,47 @@
 			}
 			S.schedule = S.schedule.filter(function (w) {
 				return !(w.weekday === weekday && w.shift === shift);
-			}).concat(entries.map(function (x) {
-				return { weekday: weekday, shift: shift, server_id: x.server_id, time: x.time };
+			}).concat(ids.map(function (id) {
+				return { weekday: weekday, shift: shift, server_id: id };
 			}));
 			draw();
 			toast(t('saved'));
 		}
 
 		function draw() {
-			const list = current();
-			const on = {};
-			list.forEach(function (w) { on[w.server_id] = w; });
-			// Alphabetical, like every list of servers.
-			const people = serverStaff().filter(function (s) { return on[s.id]; });
-			const addable = serverStaff().filter(function (s) { return s.active && !on[s.id]; });
-			const add = el('select', {
-				class: 'sched-add',
-				'aria-label': weekdayName(weekday) + ' ' + t(shift) + ' ' + t('scheduleAdd'),
-				onchange: function (e) {
-					const id = e.target.value;
-					if (id) {
-						save(list.concat([{ server_id: id, time: '' }]));
-					}
-				},
-			}, [el('option', { value: '' }, t('scheduleAdd'))].concat(addable.map(function (s) {
-				return el('option', { value: s.id }, s.name);
-			})));
-			node.replaceChildren(
-				el('h4', { text: ('day' === shift ? '☀ ' : '☾ ') + t(shift) }),
+			const ids = current();
+			const people = serverStaff().filter(function (s) { return ids.indexOf(s.id) >= 0; });
+			const addable = serverStaff().filter(function (s) { return s.active && ids.indexOf(s.id) < 0; });
+			const label = ('day' === shift ? '☀ ' : '☾ ') + t(shift);
+			node.replaceChildren(); // then appendChildren, which skips the parts left out (null)
+			appendChildren(node, [
+				el('h4', null, [label, el('span', { class: 'sched-count', text: t(1 === ids.length ? 'peopleCountOne' : 'peopleCount', { n: ids.length }) })]),
 				people.length ? el('ul', { class: 'sched-list' }, people.map(function (s) {
-					const w = on[s.id];
 					return el('li', null, [
 						el('span', { class: 'sched-name' }, [s.name, s.active ? null : el('span', { class: 'tag', text: t('inactiveTag') })]),
-						el('input', {
-							type: 'text',
-							class: 'sched-time',
-							maxlength: 12,
-							autocomplete: 'off',
-							placeholder: t('scheduleTimeHint'),
-							value: w.time || '',
-							'aria-label': t('scheduleTimeOf', { name: s.name }),
-							onchange: function (e) {
-								save(list.map(function (x) {
-									return x.server_id === s.id ? { server_id: x.server_id, time: e.target.value } : x;
-								}));
-							},
-						}),
 						el('button', {
 							type: 'button',
 							class: 'btn small ghost danger sched-remove',
 							'aria-label': t('scheduleRemove', { name: s.name }),
 							title: t('scheduleRemove', { name: s.name }),
 							onclick: function () {
-								save(list.filter(function (x) { return x.server_id !== s.id; }));
+								save(ids.filter(function (id) { return id !== s.id; }));
 							},
 						}, '✕'),
 					]);
-				})) : el('p', { class: 'muted small', text: t('scheduleNobody') }),
-				addable.length ? add : el('p', { class: 'muted small', text: t('scheduleAllAdded') })
-			);
+				})) : null,
+				addable.length ? el('select', {
+					class: 'sched-add',
+					'aria-label': weekdayName(weekday) + ' ' + label + ' ' + t('scheduleAdd'),
+					onchange: function (e) {
+						if (e.target.value) {
+							save(ids.concat([e.target.value]));
+						}
+					},
+				}, [el('option', { value: '' }, t('scheduleAdd'))].concat(addable.map(function (s) {
+					return el('option', { value: s.id }, s.name);
+				}))) : null,
+			]);
 		}
 
 		draw();
