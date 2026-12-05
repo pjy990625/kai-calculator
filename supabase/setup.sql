@@ -898,7 +898,38 @@ begin
 end;
 $$;
 
-create or replace function public.delete_server(p_token text, p_id uuid)
+-- How much a person has on record (asked before deleting them).
+create or replace function public.server_usage(p_token text, p_id uuid)
+returns json
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+	v_days int;
+	v_first date;
+	v_last date;
+begin
+	perform private.require_admin(p_token);
+	if not exists (select 1 from private.servers s where s.id = p_id) then
+		perform private.fail('not_found');
+	end if;
+	select count(distinct x.date), min(x.date), max(x.date) into v_days, v_first, v_last
+	from (
+		select h.date from private.hours h where h.server_id = p_id
+		union all
+		select k.date from private.kitchen_hours k where k.server_id = p_id
+	) x;
+	return json_build_object('days', v_days, 'first', v_first, 'last', v_last);
+end;
+$$;
+
+-- Deletes a person. Someone with hours on record is refused unless p_force
+-- (the app asks first, showing server_usage): their hours go too, so those
+-- days are split again among the others. The deleted hours are kept in the
+-- audit log, so they can be put back by hand.
+drop function if exists public.delete_server(text, uuid); -- older signature
+create or replace function public.delete_server(p_token text, p_id uuid, p_force boolean default false)
 returns json
 language plpgsql
 security definer
@@ -906,16 +937,32 @@ set search_path = ''
 as $$
 declare
 	v_name text;
+	v_hours jsonb;
+	v_kitchen jsonb;
 begin
 	perform private.require_admin(p_token);
-	if private.has_hours(p_id) then
-		perform private.fail('server_has_hours');
-	end if;
-	delete from private.servers s where s.id = p_id returning s.name into v_name;
+	select s.name into v_name from private.servers s where s.id = p_id for update;
 	if v_name is null then
 		perform private.fail('not_found');
 	end if;
-	perform private.log('admin', 'delete_server', jsonb_build_object('id', p_id, 'name', v_name));
+	if private.has_hours(p_id) and not coalesce(p_force, false) then
+		perform private.fail('server_has_hours');
+	end if;
+
+	select jsonb_agg(jsonb_build_object('date', h.date, 'shift', h.shift, 'hundredths', h.hundredths) order by h.date, h.shift)
+	into v_hours from private.hours h where h.server_id = p_id;
+	select jsonb_agg(jsonb_build_object('date', k.date, 'hundredths', k.hundredths) order by k.date)
+	into v_kitchen from private.kitchen_hours k where k.server_id = p_id;
+
+	-- Days whose split changes show who changed them last.
+	update private.days d set updated_at = now(), updated_by = 'admin'
+	where d.date in (select h.date from private.hours h where h.server_id = p_id);
+	delete from private.hours h where h.server_id = p_id;
+	delete from private.kitchen_hours k where k.server_id = p_id;
+	delete from private.servers s where s.id = p_id; -- the schedule follows (on delete cascade)
+
+	perform private.log('admin', 'delete_server', jsonb_strip_nulls(jsonb_build_object('id', p_id, 'name', v_name,
+		'hours', v_hours, 'kitchen_hours', v_kitchen)));
 	return json_build_object('ok', true);
 end;
 $$;
@@ -1212,7 +1259,7 @@ begin
 		from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = 'public'
 			and p.proname in ('login', 'logout', 'get_bootstrap', 'get_range', 'save_shifts', 'save_day', 'delete_day',
-				'add_server', 'rename_server', 'set_server_active', 'set_server_team', 'delete_server', 'save_kitchen_hours', 'save_schedule',
+				'add_server', 'rename_server', 'set_server_active', 'set_server_team', 'delete_server', 'server_usage', 'save_kitchen_hours', 'save_schedule',
 				'update_settings', 'change_password', 'log_errors', 'get_error_log', 'clear_error_log')
 	loop
 		execute format('revoke all on function %s from public', r.sig);

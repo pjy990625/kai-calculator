@@ -2349,6 +2349,33 @@
 		}
 	}
 
+	/**
+	 * Delete a person (admin). Someone with hours on record gets a second,
+	 * clearer question first: their hours go too, and those days are split
+	 * again among the others.
+	 */
+	async function deleteServer(s, button) {
+		let usage;
+		try {
+			usage = await busy(button, function () {
+				return API.rpc('server_usage', { p_token: S.token, p_id: s.id });
+			});
+		} catch (e) {
+			handleError(e);
+			return;
+		}
+		const days = usage && usage.days > 0 ? usage.days : 0;
+		const question = days ? t('confirmDeleteServerData', {
+			name: s.name,
+			days: days,
+			first: niceDate(usage.first, true),
+			last: niceDate(usage.last, true),
+		}) : t('confirmDeleteServer', { name: s.name });
+		if (window.confirm(question)) {
+			serverAction('delete_server', days ? { p_id: s.id, p_force: true } : { p_id: s.id }, button);
+		}
+	}
+
 	const TEAMS = ['server', 'sushi', 'kitchen'];
 
 	function teamLabel(team) {
@@ -2446,11 +2473,7 @@
 					el('button', {
 						type: 'button',
 						class: 'btn small ghost danger',
-						onclick: function (e) {
-							if (window.confirm(t('confirmDeleteServer', { name: s.name }))) {
-								serverAction('delete_server', { p_id: s.id }, e.currentTarget);
-							}
-						},
+						onclick: function (e) { deleteServer(s, e.currentTarget); },
 					}, t('delete')),
 				]) : null,
 			]);

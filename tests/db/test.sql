@@ -305,6 +305,37 @@ set role anon;
 select test.ok(test.err(format('select public.delete_server(%L, %L)', :'admin_token', :'alice')) = 'server_has_hours', 'server with hours cannot be deleted');
 select (public.add_server(:'staff_token', 'Carol'))->>'id' as carol \gset
 select test.ok((public.delete_server(:'admin_token', :'carol'))->>'ok' = 'true', 'admin deletes unused server');
+select test.ok(test.err(format('select public.server_usage(%L, %L)', :'staff_token', :'alice')) = 'admin_only', 'staff cannot look up usage');
+select test.ok(test.err(format('select public.delete_server(%L, %L, true)', :'staff_token', :'alice')) = 'admin_only', 'staff cannot force a delete');
+select test.ok(((public.server_usage(:'admin_token', :'bob'))->>'days')::int >= 1, 'usage counts days on record');
+-- Forced delete: someone with hours (a duplicate name)
+select (public.add_server(:'admin_token', 'Dina'))->>'id' as dana \gset
+select format('[{"server_id":"%s","hundredths":300},{"server_id":"%s","hundredths":300}]', :'dana', :'bob') as dana_hours \gset
+select test.ok((public.save_shifts(:'staff_token', :'today'::date - 2, 10000, :'dana_hours'::jsonb, null, null))->>'ok' = 'true', 'Dana works a day');
+select test.ok((public.save_schedule(:'admin_token', 2, 'day', format('["%s"]', :'dana')::jsonb))->>'ok' = 'true', 'Dana on the schedule');
+select test.ok((public.server_usage(:'admin_token', :'dana'))::jsonb = jsonb_build_object('days', 1, 'first', :'today'::date - 2, 'last', :'today'::date - 2), 'usage: 1 day, first and last');
+select test.ok(test.err(format('select public.server_usage(%L, %L)', :'admin_token', :'carol')) = 'not_found', 'usage of a deleted server: not_found');
+select test.ok(test.err(format('select public.delete_server(%L, %L)', :'admin_token', :'dana')) = 'server_has_hours', 'without force: still refused');
+select test.ok(test.err(format('select public.delete_server(%L, %L, false)', :'admin_token', :'dana')) = 'server_has_hours', 'force false: refused');
+select test.ok((public.delete_server(:'admin_token', :'dana', true))->>'ok' = 'true', 'force: deleted');
+select test.ok(test.err(format('select public.delete_server(%L, %L, true)', :'admin_token', :'dana')) = 'not_found', 'deleting again: not_found');
+select test.ok(json_array_length((public.get_range(:'staff_token', :'today'::date - 2, :'today'::date - 2))->'hours') = 1, 'the others keep their hours that day');
+select test.ok((public.get_range(:'staff_token', :'today'::date - 2, :'today'::date - 2))->'days'->0->>'day_tips_cents' = '10000', 'the day and its tips stay');
+reset role;
+select test.ok(not exists (select 1 from private.schedule where server_id = :'dana'), 'off the schedule');
+select test.ok((select detail -> 'hours' = jsonb_build_array(jsonb_build_object('date', :'today'::date - 2, 'shift', 'day', 'hundredths', 300)) and detail ->> 'name' = 'Dina'
+	from private.audit_log where action = 'delete_server' order by id desc limit 1), 'deleted hours kept in the audit log');
+select test.ok((select updated_by = 'admin' from private.days where date = :'today'::date - 2), 'the changed day shows the admin');
+set role anon;
+-- Forced delete of kitchen staff with hours
+select (public.add_server(:'admin_token', 'Kim', 'kitchen'))->>'id' as kim \gset
+select test.ok((public.save_kitchen_hours(:'admin_token', :'today'::date - 3, format('[{"server_id":"%s","hundredths":700}]', :'kim')::jsonb))->>'ok' = 'true', 'Kim works a day');
+select test.ok(test.err(format('select public.delete_server(%L, %L)', :'admin_token', :'kim')) = 'server_has_hours', 'kitchen with hours: refused without force');
+select test.ok((public.delete_server(:'admin_token', :'kim', true))->>'ok' = 'true', 'kitchen force delete');
+reset role;
+select test.ok(not exists (select 1 from private.kitchen_hours where server_id = :'kim'), 'kitchen hours gone');
+select test.ok((select detail -> 'kitchen_hours' -> 0 ->> 'hundredths' = '700' from private.audit_log where action = 'delete_server' order by id desc limit 1), 'kitchen hours in the audit log');
+set role anon;
 select test.ok((public.set_server_active(:'admin_token', :'bob', false))->>'active' = 'false', 'admin deactivates');
 select test.ok((public.delete_server(:'admin_token', :'adam'))->>'ok' = 'true', 'admin deletes another unused server');
 select test.ok((public.rename_server(:'admin_token', :'alice', 'Zoe'))->>'name' = 'Zoe', 'rename');
