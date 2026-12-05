@@ -361,8 +361,8 @@ button.link {
 .entry-grid .more-row td { padding: 6px 0; border-bottom: 0; }
 /* A scheduled name is a menu (someone covered): looks like the name, with ▾. */
 .entry-grid .who-select {
-	width: 100%; min-height: 36px;
-	padding: 4px 22px 4px 0;
+	width: 100%; min-height: 44px; /* a comfortable tap */
+	padding: 4px 18px 4px 0;
 	border: 0; border-bottom: 1px dashed var(--line);
 	border-radius: 0;
 	background: transparent no-repeat right 4px center / 10px;

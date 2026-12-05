@@ -1181,6 +1181,16 @@
 						return el('option', { value: x.id, selected: x.id === s.id }, x.name);
 					}));
 				}
+				// Windows/Linux browsers change a closed menu's value on arrow keys and
+				// typed letters, which here would swap people one key at a time. Pick
+				// only from the open list (click, tap, Space, Enter or Alt+↓).
+				sel.addEventListener('keydown', function (e) {
+					const step = /^(Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down))$/.test(e.key) && !e.altKey;
+					const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+					if (step || letter) {
+						e.preventDefault();
+					}
+				});
 				refills.push(fill); // filled by layout(), once every row exists
 				return el('span', { class: 'who' }, [el('span', { class: 'who-plain', text: s.name }), sel]);
 			}
