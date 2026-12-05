@@ -918,6 +918,23 @@
 		});
 	}
 
+	/**
+	 * A menu where picking does something at once (swap or add a person).
+	 * Windows/Linux browsers change a closed menu's value on arrow keys and
+	 * typed letters, which would act one key at a time: pick only from the
+	 * open list (click, tap, Space, Enter or Alt+↓).
+	 */
+	function pickFromListOnly(sel) {
+		sel.addEventListener('keydown', function (e) {
+			const step = /^(Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down))$/.test(e.key) && !e.altKey;
+			const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+			if (step || letter) {
+				e.preventDefault();
+			}
+		});
+		return sel;
+	}
+
 	/** One person's row in an hours table: name (or `nameNode` in its place), hours field, tips. */
 	function hoursRow(person, input, share, nameNode) {
 		return el('tr', null, [
@@ -1105,15 +1122,16 @@
 
 		/**
 		 * One tab's table: server, hours for that shift, tips. When the weekly
-		 * schedule has servers for this weekday and shift, those (and anyone
-		 * with hours saved) come first; everyone else is one tap away under
-		 * "Other servers".
+		 * schedule has servers for this weekday and shift, only those (and
+		 * anyone with hours saved) are listed; everyone else is in the
+		 * "+ Add server" menu.
 		 *
-		 * Someone covered a shift: tap a name in the first list and pick who
-		 * worked instead. That person takes the row's place and its hours; the
-		 * other goes back under "Other servers" with no hours. It only changes
-		 * what is typed on this day (saved like typing it by hand); server
-		 * names and the weekly schedule stay as they are.
+		 * Someone covered a shift: tap a name and pick who worked instead. That
+		 * person takes the row's place and its hours; the other goes back to
+		 * the menu with no hours. One extra person: pick them from "+ Add
+		 * server" and type their hours. Both only change what is typed on this
+		 * day (saved like typing it by hand; adding saves nothing until hours
+		 * are typed); server names and the weekly schedule stay as they are.
 		 */
 		function shiftTable(shift) {
 			if (!servers.length) {
@@ -1141,25 +1159,28 @@
 				const show = !usePlan || s.id in planned || '' !== savedHours(s.id, shift);
 				(show ? first : others).push(s.id);
 			});
-			let othersOpen = false;
-			const moreBtn = el('button', {
-				type: 'button',
-				class: 'btn small ghost',
-				onclick: function () {
-					othersOpen = true;
-					layout();
-					const field = inputs[shift][others[0]];
-					if (field && !field.disabled) {
-						field.focus({ preventScroll: true });
+			const addSel = pickFromListOnly(el('select', {
+				class: 'add-select',
+				'aria-label': t('entryAdd') + ' (' + t(shift) + ')',
+				onchange: function (e) {
+					const id = e.target.value;
+					e.target.value = '';
+					if (id) {
+						add(id);
 					}
 				},
+			}));
+			refills.push(function () {
+				addSel.replaceChildren.apply(addSel, [el('option', { value: '', selected: true }, t('entryAdd'))].concat(others.map(function (id) {
+					return el('option', { value: id }, byId[id].name);
+				})));
 			});
-			const more = el('tr', { class: 'more-row' }, el('td', { colspan: '3' }, moreBtn));
+			const addRow = el('tr', { class: 'add-row' }, el('td', { colspan: '3' }, addSel));
 
 			/**
 			 * The name, and (shown only while the row is in the first list, see
-			 * .can-swap) a menu of this person or someone under "Other servers"
-			 * with no hours typed.
+			 * .can-swap) a menu of this person or someone not listed (in the
+			 * "+ Add server" menu) with no hours typed.
 			 */
 			function swapName(s) {
 				const sel = el('select', {
@@ -1181,16 +1202,7 @@
 						return el('option', { value: x.id, selected: x.id === s.id }, x.name);
 					}));
 				}
-				// Windows/Linux browsers change a closed menu's value on arrow keys and
-				// typed letters, which here would swap people one key at a time. Pick
-				// only from the open list (click, tap, Space, Enter or Alt+↓).
-				sel.addEventListener('keydown', function (e) {
-					const step = /^(Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down))$/.test(e.key) && !e.altKey;
-					const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
-					if (step || letter) {
-						e.preventDefault();
-					}
-				});
+				pickFromListOnly(sel);
 				refills.push(fill); // filled by layout(), once every row exists
 				return el('span', { class: 'who' }, [el('span', { class: 'who-plain', text: s.name }), sel]);
 			}
@@ -1228,6 +1240,18 @@
 				toast(t('coverDone', { from: byId[from].name, to: byId[to].name }));
 			}
 
+			/** One more person worked: list them (nothing is saved until hours are typed). */
+			function add(id) {
+				const j = others.indexOf(id);
+				if (j < 0) {
+					return;
+				}
+				others.splice(j, 1);
+				first.push(id);
+				layout();
+				inputs[shift][id].focus();
+			}
+
 			let tbody = null;
 			function layout() {
 				first.forEach(function (id) {
@@ -1235,17 +1259,17 @@
 					rowOf[id].classList.toggle('can-swap', canSwap);
 					tbody.appendChild(rowOf[id]);
 				});
-				if (others.length && !othersOpen) {
-					moreBtn.textContent = t('otherServers', { n: others.length });
-					tbody.appendChild(more);
-				} else {
-					more.remove();
-				}
+				// Not listed: kept (hidden) so a swap or add can bring them back.
 				others.forEach(function (id) {
-					rowOf[id].hidden = !othersOpen;
+					rowOf[id].hidden = true;
 					rowOf[id].classList.remove('can-swap');
 					tbody.appendChild(rowOf[id]);
 				});
+				if (others.length && canSwap) {
+					tbody.appendChild(addRow);
+				} else {
+					addRow.remove();
+				}
 				refillMenus();
 			}
 
@@ -2522,7 +2546,7 @@
 						}, '✕'),
 					]);
 				})) : null,
-				addable.length ? el('select', {
+				addable.length ? pickFromListOnly(el('select', {
 					class: 'sched-add',
 					'aria-label': weekdayName(weekday) + ' ' + label + ' ' + t('scheduleAdd'),
 					onchange: function (e) {
@@ -2532,7 +2556,7 @@
 					},
 				}, [el('option', { value: '' }, t('scheduleAdd'))].concat(addable.map(function (s) {
 					return el('option', { value: s.id }, s.name);
-				}))) : null,
+				})))) : null,
 			]);
 		}
 

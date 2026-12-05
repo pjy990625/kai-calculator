@@ -358,7 +358,7 @@ button.link {
 @keyframes row-flash { from { background: var(--accent-soft); } to { background: transparent; } }
 
 /* Daily entry: "+ Other servers" (not on the schedule that day). */
-.entry-grid .more-row td { padding: 6px 0; border-bottom: 0; }
+.entry-grid .add-row td { padding: 8px 0; border-bottom: 0; }
 /* A scheduled name is a menu (someone covered): looks like the name, with ▾. */
 .entry-grid .who-select {
 	width: 100%; min-height: 44px; /* a comfortable tap */
@@ -376,7 +376,6 @@ button.link {
 .entry-grid .who { display: block; }
 .entry-grid tr:not(.can-swap) .who-select, .entry-grid tr.can-swap .who-plain { display: none; }
 .cover-help { margin: 6px 0 0; }
-.entry-grid .more-row .btn { width: 100%; }
 
 /* Schedule */
 
