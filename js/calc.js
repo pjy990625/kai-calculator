@@ -74,6 +74,12 @@
 		return fromUtcMs(toUtcMs(iso) + n * DAY_MS);
 	}
 
+	/** Day of the week like the paper schedule: 1 = Monday … 7 = Sunday. */
+	function isoWeekday(iso) {
+		const d = new Date(toUtcMs(iso)).getUTCDay(); // 0 = Sunday
+		return 0 === d ? 7 : d;
+	}
+
 	/**
 	 * The pay period containing `iso`. Pay periods are always the 1st–15th
 	 * and the 16th–last day of each month.
@@ -598,6 +604,7 @@
 		isIsoDate: isIsoDate,
 		toUtcMs: toUtcMs,
 		addDays: addDays,
+		isoWeekday: isoWeekday,
 		payPeriodFor: payPeriodFor,
 		shiftPayPeriod: shiftPayPeriod,
 		monthKey: monthKey,
