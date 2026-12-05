@@ -260,10 +260,82 @@ reset role;
 delete from private.kitchen_hours where date < private.today() - 10;
 set role anon;
 
+\echo '-- weekly schedule'
+select (public.login('8642'))->>'token' as kitchen_token \gset
+select format('["%s","%s"]', :'alice', :'bob') as sched \gset
+select test.ok((public.save_schedule(:'staff_token', 1, 'day', :'sched'::jsonb))->>'ok' = 'true', 'servers save a schedule slot');
+select test.ok(json_array_length((public.get_bootstrap(:'staff_token'))->'schedule') = 2, 'servers see the schedule');
+select test.ok((select bool_and(x->>'weekday' = '1' and x->>'shift' = 'day') from json_array_elements((public.get_bootstrap(:'staff_token'))->'schedule') x), 'weekday and shift kept');
+select test.ok(json_array_length((public.get_bootstrap(:'kitchen_token'))->'schedule') = 0, 'the kitchen does not see the servers'' schedule');
+select test.ok(json_array_length((public.get_bootstrap(:'admin_token'))->'schedule') = 2, 'the admin sees the schedule');
+select test.ok((public.save_schedule(:'admin_token', 7, 'night', format('["%s"]', :'alice')::jsonb))->>'ok' = 'true', 'the admin saves a slot');
+select test.ok((public.save_schedule(:'staff_token', 1, 'day', format('["%s"]', :'bob')::jsonb))->>'ok' = 'true', 'saving a slot again');
+select test.ok((select count(*) = 1 from json_array_elements((public.get_bootstrap(:'staff_token'))->'schedule') x where x->>'weekday' = '1'), 'the slot is replaced, not added to');
+select test.ok((select count(*) = 1 from json_array_elements((public.get_bootstrap(:'staff_token'))->'schedule') x where x->>'weekday' = '7'), 'other slots are kept');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'kitchen_token', 'day', '[]')) = 'admin_only', 'the kitchen login cannot change the servers'' schedule');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', 'nope', 'day', '[]')) = 'not_authenticated', 'schedule needs a session');
+select test.ok(test.err(format('select public.save_schedule(%L, 0, %L, %L::jsonb)', :'staff_token', 'day', '[]')) = 'invalid_schedule', 'weekday 0 rejected');
+select test.ok(test.err(format('select public.save_schedule(%L, 8, %L, %L::jsonb)', :'staff_token', 'day', '[]')) = 'invalid_schedule', 'weekday 8 rejected');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'staff_token', 'lunch', '[]')) = 'invalid_schedule', 'unknown shift rejected');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'staff_token', 'day', '{}')) = 'invalid_schedule', 'must be a list');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'staff_token', 'day', '[5]')) = 'invalid_schedule', 'ids must be text');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'staff_token', 'day', '["not-a-uuid"]')) = 'invalid_schedule', 'ids must be uuids');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'staff_token', 'day',
+	format('["%s","%s"]', :'bob', upper(:'bob')))) = 'invalid_schedule', 'the same server twice rejected');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'staff_token', 'day',
+	format('["%s"]', :'chad'))) = 'unknown_server', 'kitchen staff cannot be on the servers'' schedule');
+select test.ok(test.err(format('select public.save_schedule(%L, 1, %L, %L::jsonb)', :'staff_token', 'day',
+	'["00000000-0000-0000-0000-000000000000"]')) = 'unknown_server', 'unknown server rejected');
+select (public.add_server(:'staff_token', 'Fay'))->>'id' as fay \gset
+select (public.add_server(:'staff_token', 'Gus'))->>'id' as gus \gset
+select test.ok((public.save_schedule(:'staff_token', 3, 'night', format('["%s","%s","%s"]', :'fay', :'gus', :'bob')::jsonb))->>'ok' = 'true', 'three in one slot');
+select test.ok((public.set_server_team(:'admin_token', :'fay', 'kitchen'))->>'team' = 'kitchen', 'moving a scheduled server to the kitchen');
+select test.ok((select count(*) = 0 from json_array_elements((public.get_bootstrap(:'admin_token'))->'schedule') x where x->>'server_id' = :'fay'), 'moved to the kitchen → off the schedule');
+select test.ok((public.delete_server(:'admin_token', :'gus'))->>'ok' = 'true', 'deleting a scheduled server (no hours)');
+select test.ok((select count(*) = 1 from json_array_elements((public.get_bootstrap(:'admin_token'))->'schedule') x where x->>'weekday' = '3'), 'deleted → off the schedule, others stay');
+select test.ok((public.save_schedule(:'staff_token', 3, 'night', '[]'))->>'ok' = 'true', 'emptying a slot');
+select test.ok((select count(*) = 0 from json_array_elements((public.get_bootstrap(:'admin_token'))->'schedule') x where x->>'weekday' = '3'), 'slot empty');
+reset role;
+select test.ok((select role = 'staff' and detail ->> 'shift' = 'night' and jsonb_array_length(detail -> 'before') = 1 and jsonb_array_length(detail -> 'after') = 0
+	from private.audit_log where action = 'save_schedule' order by id desc limit 1), 'schedule changes audited, before and after');
+delete from private.servers where id = :'fay';
+set role anon;
+
 \echo '-- server admin actions'
 select test.ok(test.err(format('select public.delete_server(%L, %L)', :'admin_token', :'alice')) = 'server_has_hours', 'server with hours cannot be deleted');
 select (public.add_server(:'staff_token', 'Carol'))->>'id' as carol \gset
 select test.ok((public.delete_server(:'admin_token', :'carol'))->>'ok' = 'true', 'admin deletes unused server');
+select test.ok(test.err(format('select public.server_usage(%L, %L)', :'staff_token', :'alice')) = 'admin_only', 'staff cannot look up usage');
+select test.ok(test.err(format('select public.delete_server(%L, %L, true)', :'staff_token', :'alice')) = 'admin_only', 'staff cannot force a delete');
+select test.ok(((public.server_usage(:'admin_token', :'bob'))->>'days')::int >= 1, 'usage counts days on record');
+-- Forced delete: someone with hours (a duplicate name)
+select (public.add_server(:'admin_token', 'Dina'))->>'id' as dana \gset
+select format('[{"server_id":"%s","hundredths":300},{"server_id":"%s","hundredths":300}]', :'dana', :'bob') as dana_hours \gset
+select test.ok((public.save_shifts(:'staff_token', :'today'::date - 2, 10000, :'dana_hours'::jsonb, null, null))->>'ok' = 'true', 'Dana works a day');
+select test.ok((public.save_schedule(:'admin_token', 2, 'day', format('["%s"]', :'dana')::jsonb))->>'ok' = 'true', 'Dana on the schedule');
+select test.ok((public.server_usage(:'admin_token', :'dana'))::jsonb = jsonb_build_object('days', 1, 'first', :'today'::date - 2, 'last', :'today'::date - 2), 'usage: 1 day, first and last');
+select test.ok(test.err(format('select public.server_usage(%L, %L)', :'admin_token', :'carol')) = 'not_found', 'usage of a deleted server: not_found');
+select test.ok(test.err(format('select public.delete_server(%L, %L)', :'admin_token', :'dana')) = 'server_has_hours', 'without force: still refused');
+select test.ok(test.err(format('select public.delete_server(%L, %L, false)', :'admin_token', :'dana')) = 'server_has_hours', 'force false: refused');
+select test.ok((public.delete_server(:'admin_token', :'dana', true))->>'ok' = 'true', 'force: deleted');
+select test.ok(test.err(format('select public.delete_server(%L, %L, true)', :'admin_token', :'dana')) = 'not_found', 'deleting again: not_found');
+select test.ok(json_array_length((public.get_range(:'staff_token', :'today'::date - 2, :'today'::date - 2))->'hours') = 1, 'the others keep their hours that day');
+select test.ok((public.get_range(:'staff_token', :'today'::date - 2, :'today'::date - 2))->'days'->0->>'day_tips_cents' = '10000', 'the day and its tips stay');
+reset role;
+select test.ok(not exists (select 1 from private.schedule where server_id = :'dana'), 'off the schedule');
+select test.ok((select detail -> 'hours' = jsonb_build_array(jsonb_build_object('date', :'today'::date - 2, 'shift', 'day', 'hundredths', 300)) and detail ->> 'name' = 'Dina'
+	from private.audit_log where action = 'delete_server' order by id desc limit 1), 'deleted hours kept in the audit log');
+select test.ok((select updated_by = 'admin' from private.days where date = :'today'::date - 2), 'the changed day shows the admin');
+set role anon;
+-- Forced delete of kitchen staff with hours
+select (public.add_server(:'admin_token', 'Kim', 'kitchen'))->>'id' as kim \gset
+select test.ok((public.save_kitchen_hours(:'admin_token', :'today'::date - 3, format('[{"server_id":"%s","hundredths":700}]', :'kim')::jsonb))->>'ok' = 'true', 'Kim works a day');
+select test.ok(test.err(format('select public.delete_server(%L, %L)', :'admin_token', :'kim')) = 'server_has_hours', 'kitchen with hours: refused without force');
+select test.ok((public.delete_server(:'admin_token', :'kim', true))->>'ok' = 'true', 'kitchen force delete');
+reset role;
+select test.ok(not exists (select 1 from private.kitchen_hours where server_id = :'kim'), 'kitchen hours gone');
+select test.ok((select detail -> 'kitchen_hours' -> 0 ->> 'hundredths' = '700' from private.audit_log where action = 'delete_server' order by id desc limit 1), 'kitchen hours in the audit log');
+set role anon;
 select test.ok((public.set_server_active(:'admin_token', :'bob', false))->>'active' = 'false', 'admin deactivates');
 select test.ok((public.delete_server(:'admin_token', :'adam'))->>'ok' = 'true', 'admin deletes another unused server');
 select test.ok((public.rename_server(:'admin_token', :'alice', 'Zoe'))->>'name' = 'Zoe', 'rename');

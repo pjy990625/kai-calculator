@@ -400,3 +400,14 @@ test('kitchen pool + servers\' pool = all tips, whatever the amounts', () => {
 		assert.ok(k.totals.leftover < 100 * 2); // under $1 unless a tied pair is left
 	}
 });
+
+test('isoWeekday: 1 = Monday … 7 = Sunday, like the paper schedule', () => {
+	assert.equal(C.isoWeekday('2026-09-07'), 1); // Monday
+	assert.equal(C.isoWeekday('2026-09-12'), 6); // Saturday
+	assert.equal(C.isoWeekday('2026-09-13'), 7); // Sunday
+	assert.equal(C.isoWeekday('2026-03-08'), 7); // US daylight saving starts: still Sunday
+	assert.equal(C.isoWeekday('2028-02-29'), 2); // leap day, Tuesday
+	for (let i = 0; i < 14; i++) {
+		assert.equal(C.isoWeekday(C.addDays('2026-12-07', i)), (i % 7) + 1);
+	}
+});

@@ -28,6 +28,7 @@
 		retentionStart: null,
 		settings: null,
 		servers: [],
+		schedule: [], // the servers' weekly schedule: [{weekday 1–7, shift, server_id, time}]
 		side: 'server', // admin: which side the tabs show, 'server' | 'kitchen' (see side())
 		tab: 'entry',
 		entryDate: null,
@@ -350,8 +351,10 @@
 		return isAdmin() && 'kitchen' === S.side ? 'kitchen' : 'server';
 	}
 
-	/** The main tabs, the same on both sides (settings is the gear button). */
-	const MAIN_TABS = ['entry', 'report', 'staff'];
+	/** The main tabs (settings is the gear button). Only the servers' side has a schedule. */
+	function mainTabs() {
+		return 'kitchen' === side() ? ['entry', 'report', 'staff'] : ['entry', 'report', 'schedule', 'staff'];
+	}
 
 	/* ------------------------------------------------------------------ */
 	/* Session                                                             */
@@ -372,6 +375,7 @@
 		S.retentionStart = b.retention_start;
 		S.settings = b.settings;
 		S.servers = C.sortServers(b.servers || []); // always alphabetical
+		S.schedule = Array.isArray(b.schedule) ? b.schedule : []; // older database: none
 		if (!S.kitchenDate) {
 			S.kitchenDate = S.today;
 		}
@@ -506,8 +510,8 @@
 			tabs.replaceChildren();
 			return;
 		}
-		const labels = { entry: t('tabEntry'), report: t('tabReport'), staff: 'kitchen' === side() ? t('tabPeople') : t('tabStaff') };
-		tabs.replaceChildren.apply(tabs, MAIN_TABS.map(function (k) {
+		const labels = { entry: t('tabEntry'), report: t('tabReport'), schedule: t('tabSchedule'), staff: 'kitchen' === side() ? t('tabPeople') : t('tabStaff') };
+		tabs.replaceChildren.apply(tabs, mainTabs().map(function (k) {
 			return [k, labels[k]];
 		}).map(function (tb) {
 			const on = S.tab === tb[0];
@@ -559,9 +563,12 @@
 			wait.then(render);
 			return;
 		}
+		const kitchen = 'kitchen' === side();
+		if ('schedule' === S.tab && kitchen) {
+			S.tab = 'entry'; // the admin switched to the kitchen side
+		}
 		renderShell();
 		const seq = ++renderSeq;
-		const kitchen = 'kitchen' === side();
 		if ('report' === S.tab) {
 			if (kitchen) {
 				renderKitchenTab(seq);
@@ -570,6 +577,8 @@
 			}
 		} else if ('staff' === S.tab) {
 			setMain(renderStaffTab());
+		} else if ('schedule' === S.tab) {
+			setMain(renderScheduleTab());
 		} else if ('settings' === S.tab) {
 			setMain(renderSettingsTab());
 		} else if (kitchen) {
@@ -909,10 +918,27 @@
 		});
 	}
 
-	/** One person's row in an hours table: name, hours field, tips. */
-	function hoursRow(person, input, share) {
+	/**
+	 * A menu where picking does something at once (swap or add a person).
+	 * Windows/Linux browsers change a closed menu's value on arrow keys and
+	 * typed letters, which would act one key at a time: pick only from the
+	 * open list (click, tap, Space, Enter or Alt+↓).
+	 */
+	function pickFromListOnly(sel) {
+		sel.addEventListener('keydown', function (e) {
+			const step = /^(Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down))$/.test(e.key) && !e.altKey;
+			const letter = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+			if (step || letter) {
+				e.preventDefault();
+			}
+		});
+		return sel;
+	}
+
+	/** One person's row in an hours table: name (or `nameNode` in its place), hours field, tips. */
+	function hoursRow(person, input, share, nameNode) {
 		return el('tr', null, [
-			el('td', { class: 'name' }, [person.name, person.active ? null : el('span', { class: 'tag', text: t('inactiveTag') })]),
+			el('td', { class: 'name' }, [nameNode || person.name, person.active ? null : el('span', { class: 'tag', text: t('inactiveTag') })]),
 			el('td', { class: 'hours-cell' }, input),
 			share,
 		]);
@@ -1094,16 +1120,170 @@
 			leftoverOut[shift] = el('p', { class: 'split-line' });
 		});
 
-		/** One tab's table: server, hours for that shift, tips. */
+		/**
+		 * One tab's table: server, hours for that shift, tips. When the weekly
+		 * schedule has servers for this weekday and shift, only those (and
+		 * anyone with hours saved) are listed; everyone else is in the
+		 * "+ Add server" menu.
+		 *
+		 * Someone covered a shift: tap a name and pick who worked instead. That
+		 * person takes the row's place and its hours; the other goes back to
+		 * the menu with no hours. One extra person: pick them from "+ Add
+		 * server" and type their hours. Both only change what is typed on this
+		 * day (saved like typing it by hand; adding saves nothing until hours
+		 * are typed); server names and the weekly schedule stay as they are.
+		 */
 		function shiftTable(shift) {
 			if (!servers.length) {
 				return noStaffNotice('noServersYet', 'goToServers');
 			}
-			return hoursTable(t('server'), servers.map(function (s) {
+			const weekday = C.isoWeekday(date);
+			const planned = {}; // server id → true
+			S.schedule.forEach(function (w) {
+				if (w.weekday === weekday && w.shift === shift) {
+					planned[w.server_id] = true;
+				}
+			});
+			const usePlan = servers.some(function (s) { return s.id in planned; });
+			const canSwap = usePlan && !readOnly;
+			const byId = {};
+			const rowOf = {};
+			const first = [];  // ids, in the order shown
+			const others = []; // ids, alphabetical (servers already are)
+			const refills = []; // each name menu's fill()
+			servers.forEach(function (s) {
+				byId[s.id] = s;
 				inputs[shift][s.id] = hoursInput(s.name + ' ' + t(shift), savedHours(s.id, shift), readOnly, onInput(shift));
 				shareCells[shift][s.id] = el('td', { class: 'num share' }, '—');
-				return hoursRow(s, inputs[shift][s.id], shareCells[shift][s.id]);
-			}), foot[shift]);
+				rowOf[s.id] = hoursRow(s, inputs[shift][s.id], shareCells[shift][s.id], canSwap ? swapName(s) : null);
+				const show = !usePlan || s.id in planned || '' !== savedHours(s.id, shift);
+				(show ? first : others).push(s.id);
+			});
+			const addSel = pickFromListOnly(el('select', {
+				class: 'add-select',
+				'aria-label': t('entryAdd') + ' (' + t(shift) + ')',
+				onchange: function (e) {
+					const id = e.target.value;
+					e.target.value = '';
+					if (id) {
+						add(id);
+					}
+				},
+			}));
+			refills.push(function () {
+				addSel.replaceChildren.apply(addSel, [el('option', { value: '', selected: true }, t('entryAdd'))].concat(others.map(function (id) {
+					return el('option', { value: id }, byId[id].name);
+				})));
+			});
+			const addRow = el('tr', { class: 'add-row' }, el('td', { colspan: '3' }, addSel));
+
+			/**
+			 * The name, and (shown only while the row is in the first list, see
+			 * .can-swap) a menu of this person or someone not listed (in the
+			 * "+ Add server" menu) with no hours typed.
+			 */
+			function swapName(s) {
+				const sel = el('select', {
+					class: 'who-select',
+					'aria-label': t('coverPick', { name: s.name }),
+					onchange: function (e) {
+						const to = e.target.value;
+						e.target.value = s.id; // this row keeps showing its own person
+						if (to !== s.id) {
+							swap(s.id, to);
+						}
+					},
+				});
+				function fill() {
+					const choices = [s].concat(others.map(function (id) { return byId[id]; }).filter(function (x) {
+						return x.active && '' === inputs[shift][x.id].value.trim();
+					}));
+					sel.replaceChildren.apply(sel, choices.map(function (x) {
+						return el('option', { value: x.id, selected: x.id === s.id }, x.name);
+					}));
+				}
+				pickFromListOnly(sel);
+				refills.push(fill); // filled by layout(), once every row exists
+				return el('span', { class: 'who' }, [el('span', { class: 'who-plain', text: s.name }), sel]);
+			}
+
+			/** Who can be picked changes as rows move and hours are typed. */
+			function refillMenus() {
+				refills.forEach(function (fill) { fill(); });
+			}
+
+			/** `to` worked instead of `from` (who is in the first list). */
+			function swap(from, to) {
+				const i = first.indexOf(from);
+				const j = others.indexOf(to);
+				if (i < 0 || j < 0) {
+					return;
+				}
+				const a = inputs[shift][from];
+				const b = inputs[shift][to];
+				first[i] = to;
+				others.splice(j, 1);
+				others.push(from);
+				others.sort(function (x, y) { return servers.indexOf(byId[x]) - servers.indexOf(byId[y]); });
+				b.value = a.value;
+				a.value = '';
+				layout();
+				// Saved like typing both fields by hand (only this shift of this day).
+				dirty[shift] = true;
+				update();
+				saver.input(b);
+				saver.input(a);
+				const sel = rowOf[to].querySelector('.who-select');
+				if (sel) {
+					sel.focus({ preventScroll: true });
+				}
+				toast(t('coverDone', { from: byId[from].name, to: byId[to].name }));
+			}
+
+			/** One more person worked: list them (nothing is saved until hours are typed). */
+			function add(id) {
+				const j = others.indexOf(id);
+				if (j < 0) {
+					return;
+				}
+				others.splice(j, 1);
+				first.push(id);
+				layout();
+				inputs[shift][id].focus();
+			}
+
+			let tbody = null;
+			function layout() {
+				first.forEach(function (id) {
+					rowOf[id].hidden = false;
+					rowOf[id].classList.toggle('can-swap', canSwap);
+					tbody.appendChild(rowOf[id]);
+				});
+				// Not listed: kept (hidden) so a swap or add can bring them back.
+				others.forEach(function (id) {
+					rowOf[id].hidden = true;
+					rowOf[id].classList.remove('can-swap');
+					tbody.appendChild(rowOf[id]);
+				});
+				if (others.length && canSwap) {
+					tbody.appendChild(addRow);
+				} else {
+					addRow.remove();
+				}
+				refillMenus();
+			}
+
+			const table = hoursTable(t('server'), [], foot[shift]);
+			tbody = table.querySelector('tbody');
+			if (canSwap) {
+				tbody.addEventListener('input', function (e) {
+					if (e.target.tagName === 'INPUT') {
+						refillMenus();
+					}
+				});
+			}
+			layout();
+			return [table, canSwap ? el('p', { class: 'muted small cover-help', text: t('coverHelp') }) : null];
 		}
 
 		/** The form's values (`soft`: see softValue). */
@@ -2169,6 +2349,33 @@
 		}
 	}
 
+	/**
+	 * Delete a person (admin). Someone with hours on record gets a second,
+	 * clearer question first: their hours go too, and those days are split
+	 * again among the others.
+	 */
+	async function deleteServer(s, button) {
+		let usage;
+		try {
+			usage = await busy(button, function () {
+				return API.rpc('server_usage', { p_token: S.token, p_id: s.id });
+			});
+		} catch (e) {
+			handleError(e);
+			return;
+		}
+		const days = usage && usage.days > 0 ? usage.days : 0;
+		const question = days ? t('confirmDeleteServerData', {
+			name: s.name,
+			days: days,
+			first: niceDate(usage.first, true),
+			last: niceDate(usage.last, true),
+		}) : t('confirmDeleteServer', { name: s.name });
+		if (window.confirm(question)) {
+			serverAction('delete_server', days ? { p_id: s.id, p_force: true } : { p_id: s.id }, button);
+		}
+	}
+
 	const TEAMS = ['server', 'sushi', 'kitchen'];
 
 	function teamLabel(team) {
@@ -2266,11 +2473,7 @@
 					el('button', {
 						type: 'button',
 						class: 'btn small ghost danger',
-						onclick: function (e) {
-							if (window.confirm(t('confirmDeleteServer', { name: s.name }))) {
-								serverAction('delete_server', { p_id: s.id }, e.currentTarget);
-							}
-						},
+						onclick: function (e) { deleteServer(s, e.currentTarget); },
 					}, t('delete')),
 				]) : null,
 			]);
@@ -2295,6 +2498,112 @@
 			el('p', { class: 'muted', text: t(help) }),
 			el('form', { class: 'row add-server', onsubmit: onAdd }, [nameInput, teamInput, addBtn]),
 			list.length ? groups : el('p', { class: 'muted', text: kitchenSide ? t('noKitchenStaffYet') : t('noServersYet') }),
+		]);
+	}
+
+	/* ------------------------------------------------------------------ */
+	/* Schedule tab — the servers' weekly schedule                         */
+	/* ------------------------------------------------------------------ */
+
+	/** "Monday" … "Sunday" for 1 … 7 (2024-01-01 was a Monday). */
+	function weekdayName(weekday) {
+		return formatter('weekday', function (loc) {
+			return new Intl.DateTimeFormat(loc, { weekday: 'long', timeZone: 'UTC' });
+		}).format(new Date(C.toUtcMs(C.addDays('2024-01-01', weekday - 1))));
+	}
+
+	/**
+	 * One weekday and shift: who is on it, how many, and a menu to add someone.
+	 * Every change saves the whole slot right away (save_schedule) and redraws
+	 * only this slot.
+	 */
+	function scheduleSlot(weekday, shift) {
+		const node = el('div', { class: 'sched-slot ' + shift });
+
+		/** Ids on this slot, alphabetical (like every list of servers). */
+		function current() {
+			return serverStaff().filter(function (s) {
+				return S.schedule.some(function (w) {
+					return w.weekday === weekday && w.shift === shift && w.server_id === s.id;
+				});
+			}).map(function (s) { return s.id; });
+		}
+
+		async function save(ids) {
+			node.querySelectorAll('select, button').forEach(function (x) { x.disabled = true; });
+			try {
+				await API.rpc('save_schedule', { p_token: S.token, p_weekday: weekday, p_shift: shift, p_server_ids: ids });
+			} catch (e) {
+				handleError(e);
+				draw();
+				return;
+			}
+			S.schedule = S.schedule.filter(function (w) {
+				return !(w.weekday === weekday && w.shift === shift);
+			}).concat(ids.map(function (id) {
+				return { weekday: weekday, shift: shift, server_id: id };
+			}));
+			draw();
+			toast(t('saved'));
+		}
+
+		function draw() {
+			const ids = current();
+			const people = serverStaff().filter(function (s) { return ids.indexOf(s.id) >= 0; });
+			const addable = serverStaff().filter(function (s) { return s.active && ids.indexOf(s.id) < 0; });
+			const label = ('day' === shift ? '☀ ' : '☾ ') + t(shift);
+			node.replaceChildren(); // then appendChildren, which skips the parts left out (null)
+			appendChildren(node, [
+				el('h4', null, [label, el('span', { class: 'sched-count', text: t(1 === ids.length ? 'peopleCountOne' : 'peopleCount', { n: ids.length }) })]),
+				people.length ? el('ul', { class: 'sched-list' }, people.map(function (s) {
+					return el('li', null, [
+						el('span', { class: 'sched-name' }, [s.name, s.active ? null : el('span', { class: 'tag', text: t('inactiveTag') })]),
+						el('button', {
+							type: 'button',
+							class: 'btn small ghost danger sched-remove',
+							'aria-label': t('scheduleRemove', { name: s.name }),
+							title: t('scheduleRemove', { name: s.name }),
+							onclick: function () {
+								save(ids.filter(function (id) { return id !== s.id; }));
+							},
+						}, '✕'),
+					]);
+				})) : null,
+				addable.length ? pickFromListOnly(el('select', {
+					class: 'sched-add',
+					'aria-label': weekdayName(weekday) + ' ' + label + ' ' + t('scheduleAdd'),
+					onchange: function (e) {
+						if (e.target.value) {
+							save(ids.concat([e.target.value]));
+						}
+					},
+				}, [el('option', { value: '' }, t('scheduleAdd'))].concat(addable.map(function (s) {
+					return el('option', { value: s.id }, s.name);
+				})))) : null,
+			]);
+		}
+
+		draw();
+		return node;
+	}
+
+	function renderScheduleTab() {
+		if (!serverStaff().length) {
+			return el('section', { class: 'card narrow' }, [
+				el('h2', { text: t('scheduleTitle') }),
+				noStaffNotice('noServersYet', 'goToServers'),
+			]);
+		}
+		const today = C.isoWeekday(S.today);
+		return el('section', { class: 'card narrow' }, [
+			el('h2', { text: t('scheduleTitle') }),
+			el('p', { class: 'muted', text: t('scheduleHelp') }),
+			[1, 2, 3, 4, 5, 6, 7].map(function (wd) {
+				return el('div', { class: 'sched-day' + (wd === today ? ' is-today' : '') }, [
+					el('h3', { class: 'section-title' }, [weekdayName(wd), wd === today ? el('span', { class: 'badge on', text: t('today') }) : null]),
+					el('div', { class: 'sched-shifts' }, [scheduleSlot(wd, 'day'), scheduleSlot(wd, 'night')]),
+				]);
+			}),
 		]);
 	}
 
