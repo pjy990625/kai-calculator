@@ -918,10 +918,10 @@
 		});
 	}
 
-	/** One person's row in an hours table: name, hours field, tips. */
-	function hoursRow(person, input, share) {
+	/** One person's row in an hours table: name (or `nameNode` in its place), hours field, tips. */
+	function hoursRow(person, input, share, nameNode) {
 		return el('tr', null, [
-			el('td', { class: 'name' }, [person.name, person.active ? null : el('span', { class: 'tag', text: t('inactiveTag') })]),
+			el('td', { class: 'name' }, [nameNode || person.name, person.active ? null : el('span', { class: 'tag', text: t('inactiveTag') })]),
 			el('td', { class: 'hours-cell' }, input),
 			share,
 		]);
@@ -1107,7 +1107,13 @@
 		 * One tab's table: server, hours for that shift, tips. When the weekly
 		 * schedule has servers for this weekday and shift, those (and anyone
 		 * with hours saved) come first; everyone else is one tap away under
-		 * "Other servers" (someone covering a shift).
+		 * "Other servers".
+		 *
+		 * Someone covered a shift: tap a name in the first list and pick who
+		 * worked instead. That person takes the row's place and its hours; the
+		 * other goes back under "Other servers" with no hours. It only changes
+		 * what is typed on this day (saved like typing it by hand); server
+		 * names and the weekly schedule stay as they are.
 		 */
 		function shiftTable(shift) {
 			if (!servers.length) {
@@ -1121,33 +1127,129 @@
 				}
 			});
 			const usePlan = servers.some(function (s) { return s.id in planned; });
-			const first = [];
-			const others = [];
+			const canSwap = usePlan && !readOnly;
+			const byId = {};
+			const rowOf = {};
+			const first = [];  // ids, in the order shown
+			const others = []; // ids, alphabetical (servers already are)
+			const refills = []; // each name menu's fill()
 			servers.forEach(function (s) {
+				byId[s.id] = s;
 				inputs[shift][s.id] = hoursInput(s.name + ' ' + t(shift), savedHours(s.id, shift), readOnly, onInput(shift));
 				shareCells[shift][s.id] = el('td', { class: 'num share' }, '—');
-				const row = hoursRow(s, inputs[shift][s.id], shareCells[shift][s.id]);
+				rowOf[s.id] = hoursRow(s, inputs[shift][s.id], shareCells[shift][s.id], canSwap ? swapName(s) : null);
 				const show = !usePlan || s.id in planned || '' !== savedHours(s.id, shift);
-				(show ? first : others).push(row);
+				(show ? first : others).push(s.id);
 			});
-			let rows = first;
-			if (others.length) {
-				others.forEach(function (r) { r.hidden = true; });
-				const more = el('tr', { class: 'more-row' }, el('td', { colspan: '3' }, el('button', {
-					type: 'button',
-					class: 'btn small ghost',
-					onclick: function () {
-						others.forEach(function (r) { r.hidden = false; });
-						more.remove();
-						const field = others[0].querySelector('input');
-						if (field && !field.disabled) {
-							field.focus({ preventScroll: true });
+			let othersOpen = false;
+			const moreBtn = el('button', {
+				type: 'button',
+				class: 'btn small ghost',
+				onclick: function () {
+					othersOpen = true;
+					layout();
+					const field = inputs[shift][others[0]];
+					if (field && !field.disabled) {
+						field.focus({ preventScroll: true });
+					}
+				},
+			});
+			const more = el('tr', { class: 'more-row' }, el('td', { colspan: '3' }, moreBtn));
+
+			/**
+			 * The name, and (shown only while the row is in the first list, see
+			 * .can-swap) a menu of this person or someone under "Other servers"
+			 * with no hours typed.
+			 */
+			function swapName(s) {
+				const sel = el('select', {
+					class: 'who-select',
+					'aria-label': t('coverPick', { name: s.name }),
+					onchange: function (e) {
+						const to = e.target.value;
+						e.target.value = s.id; // this row keeps showing its own person
+						if (to !== s.id) {
+							swap(s.id, to);
 						}
 					},
-				}, t('otherServers', { n: others.length }))));
-				rows = first.concat([more], others);
+				});
+				function fill() {
+					const choices = [s].concat(others.map(function (id) { return byId[id]; }).filter(function (x) {
+						return x.active && '' === inputs[shift][x.id].value.trim();
+					}));
+					sel.replaceChildren.apply(sel, choices.map(function (x) {
+						return el('option', { value: x.id, selected: x.id === s.id }, x.name);
+					}));
+				}
+				refills.push(fill); // filled by layout(), once every row exists
+				return el('span', { class: 'who' }, [el('span', { class: 'who-plain', text: s.name }), sel]);
 			}
-			return hoursTable(t('server'), rows, foot[shift]);
+
+			/** Who can be picked changes as rows move and hours are typed. */
+			function refillMenus() {
+				refills.forEach(function (fill) { fill(); });
+			}
+
+			/** `to` worked instead of `from` (who is in the first list). */
+			function swap(from, to) {
+				const i = first.indexOf(from);
+				const j = others.indexOf(to);
+				if (i < 0 || j < 0) {
+					return;
+				}
+				const a = inputs[shift][from];
+				const b = inputs[shift][to];
+				first[i] = to;
+				others.splice(j, 1);
+				others.push(from);
+				others.sort(function (x, y) { return servers.indexOf(byId[x]) - servers.indexOf(byId[y]); });
+				b.value = a.value;
+				a.value = '';
+				layout();
+				// Saved like typing both fields by hand (only this shift of this day).
+				dirty[shift] = true;
+				update();
+				saver.input(b);
+				saver.input(a);
+				const sel = rowOf[to].querySelector('.who-select');
+				if (sel) {
+					sel.focus({ preventScroll: true });
+				}
+				toast(t('coverDone', { from: byId[from].name, to: byId[to].name }));
+			}
+
+			let tbody = null;
+			function layout() {
+				first.forEach(function (id) {
+					rowOf[id].hidden = false;
+					rowOf[id].classList.toggle('can-swap', canSwap);
+					tbody.appendChild(rowOf[id]);
+				});
+				if (others.length && !othersOpen) {
+					moreBtn.textContent = t('otherServers', { n: others.length });
+					tbody.appendChild(more);
+				} else {
+					more.remove();
+				}
+				others.forEach(function (id) {
+					rowOf[id].hidden = !othersOpen;
+					rowOf[id].classList.remove('can-swap');
+					tbody.appendChild(rowOf[id]);
+				});
+				refillMenus();
+			}
+
+			const table = hoursTable(t('server'), [], foot[shift]);
+			tbody = table.querySelector('tbody');
+			if (canSwap) {
+				tbody.addEventListener('input', function (e) {
+					if (e.target.tagName === 'INPUT') {
+						refillMenus();
+					}
+				});
+			}
+			layout();
+			return [table, canSwap ? el('p', { class: 'muted small cover-help', text: t('coverHelp') }) : null];
 		}
 
 		/** The form's values (`soft`: see softValue). */
